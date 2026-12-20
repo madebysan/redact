@@ -152,7 +152,7 @@ Motion should explain state changes, not decorate them.
 - Edit > Restore Selected Words provides the keyboard-only restore path.
 - Clean Up analyzes the current non-deleted transcript for clear filler words, adjacent repeated words, and multi-token long pauses. It opens a review sheet before changing the project.
 - The cleanup sheet selects all suggestions initially, supports category-level and row-level exclusion, shows local context and approximate removed duration, and applies the reviewed set as one undoable edit.
-- Edit > Edit with Agent prepares a sanitized transcript snapshot for Codex or Claude Code only after an explicit cloud-sharing disclosure and a successful project save, then copies a connection prompt.
+- Edit > Edit with Agent prepares a snapshot of the complete transcript, including cut words for Codex or Claude Code only after an explicit cloud-sharing disclosure and a successful project save, then copies a connection prompt.
 - The preparation sheet asks only which agent will receive the prompt. The user describes the edit in that agent conversation after the agent confirms the snapshot is connected; the request returns in the proposal as its reviewable goal.
 - Agent proposals are deletion-only, attributed but unauthenticated, validated as untrusted input, and reviewed in Redact before one undoable Apply. Agents never write `.rdt` files or invoke Apply, Undo, or Export.
 - The agent review distinguishes required, optional, and invalid suggestions; synchronizes checked rows with temporary transcript highlights; and reports authoritative projected duration through `RenderPlan`.

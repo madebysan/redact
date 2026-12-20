@@ -13,6 +13,7 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: exchange.paths.snapshotURL.path))
     #expect(FileManager.default.fileExists(atPath: exchange.paths.instructionsURL.path))
     #expect(exchange.prompt.contains(exchange.paths.snapshotURL.path))
+    #expect(exchange.prompt.contains("including words marked as cut"))
     #expect(exchange.prompt.contains(exchange.paths.proposalURL.path))
     #expect(exchange.prompt.contains("Do not edit any .rdt file"))
     #expect(exchange.prompt.contains("Confirm that the snapshot is connected"))

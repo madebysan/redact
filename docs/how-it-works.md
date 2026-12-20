@@ -12,7 +12,7 @@ The preview floats over the bottom-right corner and plays the edited result. Dra
 
 ### Edit with Codex or Claude Code
 
-Prepare a privacy-safe transcript snapshot, paste the connection prompt into Codex or Claude Code, and describe the edit you want. Redact shows the proposed cuts and new duration before applying everything as one undoable edit.
+Prepare a snapshot only if you can share the entire original transcript, including cut words and their timing. The copied prompt names the exchange files and can include your Mac username. It omits the source media and its path. Paste the prompt into Codex or Claude Code and describe the edit you want. Redact shows the proposed cuts and new duration before applying everything as one undoable edit.
 
 ![Edit with Agent sheet over the His Girl Friday trailer transcript, choosing Codex as the agent before Redact prepares the snapshot and copies the connection prompt](../assets/screenshot-agent.png)
 

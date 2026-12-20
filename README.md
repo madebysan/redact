@@ -32,11 +32,11 @@ You can play every change before you export it, and undo any of them. Export as 
 
 ## Privacy
 
-Transcription and editing stay on your Mac. Redact goes online for three things: the first transcription downloads the Whisper model from Hugging Face, FFmpeg is downloaded only if you accept the offer, and [Sparkle](https://sparkle-project.org) checks for updates. Agent editing is opt-in and shares only a transcript snapshot with the agent you choose, never the media or file paths.
+Transcription and editing stay on your Mac. Redact goes online for three things: the first transcription downloads the Whisper model from Hugging Face, FFmpeg is downloaded only if you accept the offer, and [Sparkle](https://sparkle-project.org) checks for updates. Connecting an agent gives it the complete transcript, including words you cut, their timing and the edit marks. The prompt contains local exchange paths that can include your Mac username. The source media and its path stay out of the snapshot.
 
 ## Install
 
-Download Redact from the [latest release](https://github.com/madebysan/redact/releases/latest) and drag it to Applications. It needs Apple Silicon and macOS 14. The first time you import or export, Redact offers to download FFmpeg (about 57 MB, October 2026) into its own Application Support folder; if you already have FFmpeg from Homebrew, it uses that. To build it yourself, run `./script/build_and_run.sh`.
+Download Redact from the [latest release](https://github.com/madebysan/redact/releases/latest) and drag it to Applications. It needs Apple Silicon and macOS 14. The first time you import or export, Redact offers to download FFmpeg (about 57 MB, October 2026) into its own Application Support folder; if you already have FFmpeg from Homebrew, it uses that. To build an unsigned app without launching it, run `./scripts/build-release.sh build` in the repository. The app goes into `.build/release-app/`. To build and launch a development copy, first save and quit any running copy yourself, then run `./script/build_and_run.sh`.
 
 ---
 

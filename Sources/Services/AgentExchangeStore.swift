@@ -178,7 +178,7 @@ enum AgentPromptBuilder {
         """
         Connect this conversation to my Redact project.
 
-        Read the privacy-safe transcript snapshot at:
+        Read the complete transcript, including words marked as cut, at:
         \(paths.snapshotURL.path)
 
         Do not propose edits yet. Confirm that the snapshot is connected, then ask me what I want changed. I will describe the edit in this conversation.

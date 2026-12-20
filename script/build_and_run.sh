@@ -8,7 +8,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_BUNDLE="$ROOT_DIR/.build/release-app/Redact.app"
 APP_BINARY="$APP_BUNDLE/Contents/MacOS/Redact"
 
-pkill -x "$APP_NAME" >/dev/null 2>&1 || true
+# A running copy might contain unsaved work. Never terminate it from a build helper.
+if pgrep -x "$APP_NAME" >/dev/null; then
+  echo "Redact is running. Save and quit it yourself before launching a development copy." >&2
+  echo "To build without launching, run ./scripts/build-release.sh build." >&2
+  exit 1
+fi
 "$ROOT_DIR/scripts/build-release.sh" build
 
 open_app() {

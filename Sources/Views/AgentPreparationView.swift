@@ -38,14 +38,14 @@ final class AgentPreparationView: NSView {
         titleLabel.textColor = Theme.textPrimary
 
         let disclosureLabel = NSTextField(
-            wrappingLabelWithString: "Redact will create a privacy-safe transcript snapshot and copy a connection prompt. Paste it into Codex or Claude Code. After the agent confirms it is connected, describe the edit you want there."
+            wrappingLabelWithString: "Connecting shares the full transcript, including words you cut, timing and edit marks. Paste the prompt into your chosen agent. After the agent confirms it is connected, describe your edit."
         )
         disclosureLabel.font = .systemFont(ofSize: 13)
         disclosureLabel.textColor = Theme.textSecondary
         disclosureLabel.maximumNumberOfLines = 3
 
         let privacyLabel = NSTextField(
-            wrappingLabelWithString: "The snapshot contains transcript text, word timing, and current deletions. Source media, source file paths, bookmarks, and media fingerprints are not included."
+            wrappingLabelWithString: "Exchange paths in the prompt can include your Mac username. The snapshot excludes your source media and its path."
         )
         privacyLabel.font = .systemFont(ofSize: 11)
         privacyLabel.textColor = Theme.textTertiary

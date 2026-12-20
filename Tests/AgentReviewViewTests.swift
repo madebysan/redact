@@ -10,6 +10,8 @@ import Testing
     window.contentView = view
 
     #expect(view.selectedAgent == .codex)
+    #expect(recursiveText(in: view).contains("including words you cut"))
+    #expect(recursiveText(in: view).contains("Mac username"))
     #expect(recursiveLabels(in: view).contains("Agent"))
     #expect(recursiveText(in: view).contains("After the agent confirms it is connected"))
     #expect(!recursiveText(in: view).contains("What should the agent change?"))
