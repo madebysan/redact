@@ -17,6 +17,10 @@ struct FFmpegExportPlan: Equatable, Sendable {
         "loudnorm=I=-16:TP=-1.5:LRA=11",
         "aresample=48000",
     ].joined(separator: ",")
+    /// Puts audio on the media's own timeline: silence stands in for a late start
+    /// or a dropout. Without it, audio slides earlier and cuts miss their words.
+    /// Audio that starts at zero and has no gaps passes through unchanged.
+    static let audioClockFilter = "aresample=async=1:first_pts=0"
     private static let audioConcatChunkSize = 50
 
     let strategy: FFmpegExportStrategy
@@ -44,13 +48,17 @@ struct FFmpegExportPlan: Equatable, Sendable {
            speed == 1,
            let sourceInfo,
            preset.supportsStreamCopy(from: sourceInfo) {
-            strategy = enhanceAudio ? .audioFilterTranscode : .streamCopy
+            let filtersAudio = enhanceAudio
+                || !preset.streamCopyKeepsAudioClock(from: sourceInfo)
+            strategy = filtersAudio ? .audioFilterTranscode : .streamCopy
             filterGraph = ""
-            if enhanceAudio {
+            if filtersAudio {
                 arguments = Self.audioFilterArguments(
                     inputPath: inputPath,
                     outputPath: outputPath,
-                    preset: preset
+                    preset: preset,
+                    enhanceAudio: enhanceAudio,
+                    audioStream: sourceInfo.audioStream
                 )
             } else {
                 arguments = Self.streamCopyArguments(
@@ -62,6 +70,8 @@ struct FFmpegExportPlan: Equatable, Sendable {
             return
         }
 
+        let audioStream = sourceInfo?.audioStream
+
         if segments.count == 1, speed == 1, let segment = segments.first {
             strategy = .singleRangeTranscode
             filterGraph = ""
@@ -71,7 +81,8 @@ struct FFmpegExportPlan: Equatable, Sendable {
                 segment: segment,
                 preset: preset,
                 quality: quality,
-                enhanceAudio: enhanceAudio
+                enhanceAudio: enhanceAudio,
+                audioStream: audioStream
             )
             return
         }
@@ -91,7 +102,11 @@ struct FFmpegExportPlan: Equatable, Sendable {
                 quality: quality,
                 speed: speed,
                 enhanceAudio: enhanceAudio,
-                frameRate: frameRate
+                frameRate: frameRate,
+                batchStart: inputSeek ?? 0,
+                // A seeked input keeps the container's timestamps (-copyts).
+                containerStart: inputSeek == nil ? 0 : sourceInfo?.startTime ?? 0,
+                fillsAudioTail: inputDuration != nil
             )
             filterGraph = graph
 
@@ -107,7 +122,11 @@ struct FFmpegExportPlan: Equatable, Sendable {
             }
             processArguments += ["-i", inputPath, "-filter_complex", graph]
             processArguments += Self.filteredMapArguments(for: preset)
-            processArguments += Self.codecArguments(for: preset)
+            processArguments += Self.codecArguments(
+                for: preset,
+                audioStream: audioStream,
+                enhanceAudio: enhanceAudio
+            )
             processArguments += Self.containerArguments(for: preset)
             processArguments += ["-y", outputPath]
             arguments = processArguments
@@ -130,7 +149,11 @@ struct FFmpegExportPlan: Equatable, Sendable {
             "-filter_complex", graph,
         ]
         processArguments += Self.filteredMapArguments(for: preset)
-        processArguments += Self.codecArguments(for: preset)
+        processArguments += Self.codecArguments(
+            for: preset,
+            audioStream: audioStream,
+            enhanceAudio: enhanceAudio
+        )
         processArguments += Self.containerArguments(for: preset)
         processArguments += ["-y", outputPath]
         arguments = processArguments
@@ -155,7 +178,8 @@ struct FFmpegExportPlan: Equatable, Sendable {
         segment: TimeRange,
         preset: ExportPreset,
         quality: String?,
-        enhanceAudio: Bool
+        enhanceAudio: Bool,
+        audioStream: MediaStreamInfo?
     ) -> [String] {
         var processArguments = [
             "-nostdin",
@@ -167,10 +191,12 @@ struct FFmpegExportPlan: Equatable, Sendable {
         if let height = outputHeight(for: quality), preset.mediaKind == .video {
             processArguments += ["-vf", "scale=-2:\(height)"]
         }
-        if enhanceAudio {
-            processArguments += ["-af", lightAudioEnhancementFilter]
-        }
-        processArguments += codecArguments(for: preset)
+        processArguments += ["-af", audioFilter(enhanceAudio: enhanceAudio)]
+        processArguments += codecArguments(
+            for: preset,
+            audioStream: audioStream,
+            enhanceAudio: enhanceAudio
+        )
         processArguments += containerArguments(for: preset)
         processArguments += ["-y", outputPath]
         return processArguments
@@ -183,7 +209,10 @@ struct FFmpegExportPlan: Equatable, Sendable {
         speed: Double,
         enhanceAudio: Bool
     ) -> String {
-        var filters: [String] = []
+        let sourceLabels = segments.indices.map { "[source\($0)]" }.joined()
+        var filters = [
+            "[0:a]\(audioClockFilter),asplit=\(segments.count)\(sourceLabels)",
+        ]
 
         for (index, segment) in segments.enumerated() {
             let start = String(format: "%.4f", segment.start)
@@ -191,7 +220,7 @@ struct FFmpegExportPlan: Equatable, Sendable {
             if preset.mediaKind == .video {
                 filters.append("[0:v]trim=start=\(start):end=\(end),setpts=PTS-STARTPTS[v\(index)]")
             }
-            filters.append("[0:a]atrim=start=\(start):end=\(end),asetpts=PTS-STARTPTS[a\(index)]")
+            filters.append("[source\(index)]atrim=start=\(start):end=\(end),asetpts=PTS-STARTPTS[a\(index)]")
         }
 
         let combinedAudio: String
@@ -239,13 +268,16 @@ struct FFmpegExportPlan: Equatable, Sendable {
         quality: String?,
         speed: Double,
         enhanceAudio: Bool,
-        frameRate: Double
+        frameRate: Double,
+        batchStart: Double,
+        containerStart: Double,
+        fillsAudioTail: Bool
     ) -> String {
         var filters: [String] = []
         let rate = String(format: "%.6f", frameRate)
         let selectionExpression = segments.map { segment in
-            let start = String(format: "%.4f", segment.start)
-            let end = String(format: "%.4f", segment.end)
+            let start = String(format: "%.4f", segment.start + containerStart)
+            let end = String(format: "%.4f", segment.end + containerStart)
             return "gte(t\\,\(start))*lt(t\\,\(end))"
         }.joined(separator: "+")
         filters.append(
@@ -254,6 +286,8 @@ struct FFmpegExportPlan: Equatable, Sendable {
 
         let joinedAudio = appendSegmentedAudio(
             segments: segments,
+            batchStart: batchStart,
+            containerStart: containerStart,
             filters: &filters
         )
 
@@ -261,6 +295,9 @@ struct FFmpegExportPlan: Equatable, Sendable {
             inputLabel: joinedAudio,
             speed: speed,
             enhanceAudio: enhanceAudio,
+            minimumDuration: fillsAudioTail
+                ? segments.reduce(0) { $0 + $1.duration } / speed
+                : nil,
             filters: &filters
         )
 
@@ -278,8 +315,12 @@ struct FFmpegExportPlan: Equatable, Sendable {
         return filters.joined(separator: ";")
     }
 
+    /// `asegment` counts samples from zero, so a batch's audio and its split
+    /// points are both measured from the start of the batch.
     private static func appendSegmentedAudio(
         segments: [TimeRange],
+        batchStart: Double,
+        containerStart: Double,
         filters: inout [String]
     ) -> String {
         var timestamps: [String] = []
@@ -287,14 +328,14 @@ struct FFmpegExportPlan: Equatable, Sendable {
         var outputIndex = 0
 
         func appendBoundary(_ time: Double) {
-            let timestamp = String(format: "%.4f", time)
+            let timestamp = String(format: "%.4f", time - batchStart)
             guard timestamps.last != timestamp else { return }
             timestamps.append(timestamp)
             outputIndex += 1
         }
 
         for segment in segments {
-            if segment.start > 0 {
+            if segment.start > batchStart {
                 appendBoundary(segment.start)
             }
             keptOutputIndexes.insert(outputIndex)
@@ -304,7 +345,7 @@ struct FFmpegExportPlan: Equatable, Sendable {
         let segmentLabels = (0...timestamps.count).map { "audiosegment\($0)" }
         let outputs = segmentLabels.map { "[\($0)]" }.joined()
         filters.append(
-            "[0:a]asegment=timestamps='\(timestamps.joined(separator: "|"))'\(outputs)"
+            "[0:a]\(audioClockFilter(origin: batchStart + containerStart)),asegment=timestamps='\(timestamps.joined(separator: "|"))'\(outputs)"
         )
 
         var audioLabels: [String] = []
@@ -347,10 +388,25 @@ struct FFmpegExportPlan: Equatable, Sendable {
         return "joineda"
     }
 
+    /// `origin` is where this part of the file starts in the input's timestamps.
+    /// Only audio missing after it becomes silence.
+    private static func audioClockFilter(origin: Double) -> String {
+        guard origin != 0 else { return audioClockFilter }
+        let shift = "round(\(String(format: "%.6f", origin))/TB)"
+        return "asetpts=PTS-\(shift),\(audioClockFilter)"
+    }
+
+    static func audioFilter(enhanceAudio: Bool) -> String {
+        enhanceAudio
+            ? audioClockFilter + "," + lightAudioEnhancementFilter
+            : audioClockFilter
+    }
+
     private static func appendAudioOutput(
         inputLabel: String,
         speed: Double,
         enhanceAudio: Bool,
+        minimumDuration: Double? = nil,
         filters: inout [String]
     ) {
         var outputFilters: [String] = []
@@ -359,6 +415,9 @@ struct FFmpegExportPlan: Equatable, Sendable {
         }
         if enhanceAudio {
             outputFilters.append(lightAudioEnhancementFilter)
+        }
+        if let minimumDuration, minimumDuration > 0 {
+            outputFilters.append("apad=whole_dur=\(String(format: "%.4f", minimumDuration))")
         }
         if outputFilters.isEmpty {
             outputFilters.append("anull")
@@ -369,15 +428,21 @@ struct FFmpegExportPlan: Equatable, Sendable {
     private static func audioFilterArguments(
         inputPath: String,
         outputPath: String,
-        preset: ExportPreset
+        preset: ExportPreset,
+        enhanceAudio: Bool,
+        audioStream: MediaStreamInfo?
     ) -> [String] {
         var processArguments = ["-nostdin", "-i", inputPath]
         processArguments += inputMapArguments(for: preset)
         if preset.mediaKind == .video {
             processArguments += ["-c:v", "copy"]
         }
-        processArguments += ["-af", lightAudioEnhancementFilter]
-        processArguments += audioCodecArguments(for: preset)
+        processArguments += ["-af", audioFilter(enhanceAudio: enhanceAudio)]
+        processArguments += audioCodecArguments(
+            for: preset,
+            stream: audioStream,
+            enhanceAudio: enhanceAudio
+        )
         processArguments += containerArguments(for: preset)
         processArguments += ["-y", outputPath]
         return processArguments
@@ -401,7 +466,11 @@ struct FFmpegExportPlan: Equatable, Sendable {
         return arguments
     }
 
-    private static func codecArguments(for preset: ExportPreset) -> [String] {
+    private static func codecArguments(
+        for preset: ExportPreset,
+        audioStream: MediaStreamInfo?,
+        enhanceAudio: Bool
+    ) -> [String] {
         var arguments: [String] = []
         if let videoCodec = preset.videoCodec {
             arguments += ["-c:v", videoCodec]
@@ -420,16 +489,39 @@ struct FFmpegExportPlan: Equatable, Sendable {
             }
         }
 
-        arguments += audioCodecArguments(for: preset)
+        arguments += audioCodecArguments(
+            for: preset,
+            stream: audioStream,
+            enhanceAudio: enhanceAudio
+        )
         return arguments
     }
 
-    private static func audioCodecArguments(for preset: ExportPreset) -> [String] {
+    static func audioCodecArguments(
+        for preset: ExportPreset,
+        stream: MediaStreamInfo?,
+        enhanceAudio: Bool
+    ) -> [String] {
         var arguments = ["-c:a", preset.audioCodec]
         if preset.audioCodec != "pcm_s16le" {
-            arguments += ["-b:a", "192k"]
+            arguments += ["-b:a", audioBitrate(
+                codec: preset.audioCodec,
+                channels: stream?.channels,
+                // The enhancement filters end by resampling to 48 kHz.
+                sampleRate: enhanceAudio ? 48_000 : stream?.sampleRate
+            )]
         }
         return arguments
+    }
+
+    /// FFmpeg's AAC encoder can loop forever when sound follows digital silence at
+    /// roughly 3.6 to 4.5 bits per sample and channel. 192k comes too close to that
+    /// for mono, and for stereo below 32 kHz. 152k stays clear of it at every AAC
+    /// sample rate; 128k does not for mono at 32 kHz, nor 160k at 44.1 kHz.
+    /// An unknown channel count or sample rate gets 152k too.
+    private static func audioBitrate(codec: String, channels: Int?, sampleRate: Int?) -> String {
+        guard codec == "aac" else { return "192k" }
+        return (channels ?? 0) >= 2 && (sampleRate ?? 0) >= 32_000 ? "192k" : "152k"
     }
 
     private static func containerArguments(for preset: ExportPreset) -> [String] {

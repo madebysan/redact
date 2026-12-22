@@ -12,7 +12,8 @@ struct TranscriptCacheKey: Codable, Equatable, Hashable, Sendable {
             fingerprint: fingerprint,
             model: model,
             engineVersion: "whisperkit-0.15.0",
-            optionsVersion: "word-timestamps-vad-v1"
+            // v2: word times follow the media's clock, including late or missing audio.
+            optionsVersion: "word-timestamps-vad-v2"
         )
     }
 }

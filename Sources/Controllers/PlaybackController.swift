@@ -167,7 +167,8 @@ final class PlaybackController {
                     return
                 }
 
-                if renderPlan.deletedRanges.isEmpty {
+                if renderPlan.deletedRanges.isEmpty,
+                   await !builder.audioHasDropouts(sourceURL: sourceURL) {
                     self?.installPreview(
                         item: AVPlayerItem(url: sourceURL),
                         renderPlan: renderPlan,

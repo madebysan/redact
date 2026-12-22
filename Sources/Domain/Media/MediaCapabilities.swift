@@ -16,6 +16,7 @@ struct MediaStreamInfo: Codable, Equatable, Sendable {
     let realFrameRate: Double?
     let sampleRate: Int?
     let channels: Int?
+    let startTime: Double?
 
     var constantFrameRate: Double? {
         guard kind == .video,
@@ -42,7 +43,8 @@ struct MediaStreamInfo: Codable, Equatable, Sendable {
         averageFrameRate: Double? = nil,
         realFrameRate: Double? = nil,
         sampleRate: Int? = nil,
-        channels: Int? = nil
+        channels: Int? = nil,
+        startTime: Double? = nil
     ) {
         self.index = index
         self.kind = kind
@@ -53,6 +55,7 @@ struct MediaStreamInfo: Codable, Equatable, Sendable {
         self.realFrameRate = realFrameRate
         self.sampleRate = sampleRate
         self.channels = channels
+        self.startTime = startTime
     }
 }
 
@@ -60,6 +63,8 @@ struct MediaInfo: Codable, Equatable, Sendable {
     let duration: Double
     let containerNames: [String]
     let streams: [MediaStreamInfo]
+    /// The container's first timestamp. Most files start at zero.
+    var startTime: Double = 0
 
     var videoStream: MediaStreamInfo? {
         streams.first { $0.kind == .video }
@@ -71,6 +76,12 @@ struct MediaInfo: Codable, Equatable, Sendable {
 
     var hasVideo: Bool { videoStream != nil }
     var hasAudio: Bool { audioStream != nil }
+
+    /// Uses the same tolerance FFmpeg applies before it fills a gap.
+    var audioStartsLate: Bool {
+        guard let audioStart = audioStream?.startTime else { return false }
+        return audioStart - startTime > 0.1
+    }
 
     static func decodeFFprobeJSON(_ data: Data) throws -> MediaInfo {
         let response: FFprobeResponse
@@ -101,9 +112,11 @@ struct MediaInfo: Codable, Equatable, Sendable {
                     averageFrameRate: parseRational(stream.averageFrameRate),
                     realFrameRate: parseRational(stream.realFrameRate),
                     sampleRate: stream.sampleRate.flatMap(Int.init),
-                    channels: stream.channels
+                    channels: stream.channels,
+                    startTime: stream.startTime.flatMap(Double.init)
                 )
-            }
+            },
+            startTime: response.format.startTime.flatMap(Double.init) ?? 0
         )
     }
 
@@ -136,6 +149,7 @@ private struct FFprobeStream: Decodable {
     let realFrameRate: String?
     let sampleRate: String?
     let channels: Int?
+    let startTime: String?
 
     private enum CodingKeys: String, CodingKey {
         case index
@@ -147,16 +161,19 @@ private struct FFprobeStream: Decodable {
         case realFrameRate = "r_frame_rate"
         case sampleRate = "sample_rate"
         case channels
+        case startTime = "start_time"
     }
 }
 
 private struct FFprobeFormat: Decodable {
     let formatName: String
     let duration: String?
+    let startTime: String?
 
     private enum CodingKeys: String, CodingKey {
         case formatName = "format_name"
         case duration
+        case startTime = "start_time"
     }
 }
 
