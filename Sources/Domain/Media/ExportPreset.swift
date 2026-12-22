@@ -30,6 +30,17 @@ struct ExportPreset: Equatable, Hashable, Sendable {
         return videoStream.codecName == streamCodecName(for: videoCodec)
     }
 
+    /// WAV and MP3 files store no timestamps, so copied packets would close up a
+    /// late start or a dropout. Rewriting PCM loses nothing. MP3 is re-encoded
+    /// only when the probe shows the audio starting late.
+    func streamCopyKeepsAudioClock(from mediaInfo: MediaInfo) -> Bool {
+        switch pathExtension {
+        case "wav": mediaInfo.containerNames.contains("wav")
+        case "mp3": !mediaInfo.audioStartsLate
+        default: true
+        }
+    }
+
     private func streamCodecName(for encoderName: String) -> String {
         switch encoderName {
         case "libx264": "h264"

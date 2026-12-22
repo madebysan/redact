@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import DSWaveformImage
 
 /// Waveform visualization at the bottom of the left panel.
@@ -16,7 +17,7 @@ class WaveformView: NSView {
 
     /// Audio is analysed once at this resolution and resampled to the pixel
     /// width of the strip whenever it is laid out.
-    private static let analysisSampleCount = 4000
+    private nonisolated static let analysisSampleCount = 4000
     private var sourceSamples: [Float] = []
     private var renderedSize: CGSize = .zero
 
@@ -103,11 +104,7 @@ class WaveformView: NSView {
 
         waveformTask = Task { [weak self] in
             do {
-                let waveformAnalyzer = WaveformAnalyzer()
-                let samples = try await waveformAnalyzer.samples(
-                    fromAudioAt: url,
-                    count: Self.analysisSampleCount
-                )
+                let samples = try await Self.analyzeAudio(at: url, duration: duration)
                 try Task.checkCancellation()
                 self?.sourceSamples = samples
                 self?.renderedSize = .zero
@@ -158,6 +155,36 @@ class WaveformView: NSView {
         }
         waveformImageView.image = image
         renderedSize = size
+    }
+
+    /// Amplitudes across `duration`, from 0 (loudest) to 1 (silent).
+    nonisolated static func analyzeAudio(at url: URL, duration: Double) async throws -> [Float] {
+        let samples = try await WaveformAnalyzer().samples(
+            fromAudioAt: url,
+            count: analysisSampleCount
+        )
+        guard duration > 0,
+              let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first,
+              case let soundRanges = try await track.soundRanges(),
+              soundRanges.count > 1 else {
+            return samples
+        }
+
+        // The analyser closes up dropouts, so put each part back where it belongs.
+        let count = Double(samples.count)
+        let samplesPerSecond = try await count / track.load(.timeRange).duration.seconds
+        var placed = [Float](repeating: 1, count: samples.count)
+        var soundBefore = 0.0
+        for range in soundRanges {
+            let first = max(0, Int((range.start.seconds / duration * count).rounded(.up)))
+            let end = min(samples.count, Int((range.end.seconds / duration * count).rounded(.up)))
+            for index in first..<max(first, end) {
+                let time = soundBefore + Double(index) / count * duration - range.start.seconds
+                placed[index] = samples[min(samples.count - 1, Int(time * samplesPerSecond))]
+            }
+            soundBefore += range.duration.seconds
+        }
+        return placed
     }
 
     /// Averages the analysed samples into `count` buckets.

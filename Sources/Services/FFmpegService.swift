@@ -60,6 +60,7 @@ final class FFmpegService: MediaProcessing, @unchecked Sendable {
             "-nostdin",
             "-i", inputPath,
             "-vn",
+            "-af", FFmpegExportPlan.audioClockFilter,
             "-acodec", "pcm_s16le",
             "-ar", "16000",
             "-ac", "1",
@@ -351,6 +352,7 @@ final class FFmpegService: MediaProcessing, @unchecked Sendable {
             outputPath: outputPath,
             preset: preset,
             enhanceAudio: enhanceAudio,
+            audioStream: sourceInfo.audioStream,
             expectedDuration: overallDuration
         )
         try await executeFFmpeg(
@@ -368,6 +370,7 @@ final class FFmpegService: MediaProcessing, @unchecked Sendable {
         outputPath: String,
         preset: ExportPreset,
         enhanceAudio: Bool,
+        audioStream: MediaStreamInfo?,
         expectedDuration: Double
     ) -> [String] {
         var arguments = [
@@ -376,14 +379,15 @@ final class FFmpegService: MediaProcessing, @unchecked Sendable {
             "-safe", "0",
             "-i", manifestPath,
             "-c:v", "copy",
-            "-c:a", preset.audioCodec,
         ]
         if enhanceAudio {
             arguments += ["-af", FFmpegExportPlan.lightAudioEnhancementFilter]
         }
-        if preset.audioCodec != "pcm_s16le" {
-            arguments += ["-b:a", "192k"]
-        }
+        arguments += FFmpegExportPlan.audioCodecArguments(
+            for: preset,
+            stream: audioStream,
+            enhanceAudio: enhanceAudio
+        )
         if preset.pathExtension == "mp4" || preset.pathExtension == "m4a" {
             arguments += ["-movflags", "+faststart"]
         }

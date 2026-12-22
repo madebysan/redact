@@ -84,7 +84,7 @@ import Testing
         speed: 1
     )
 
-    #expect(plan.filterGraph.contains("[0:a]atrim"))
+    #expect(plan.filterGraph.contains("[source0]atrim"))
     #expect(plan.filterGraph.contains("concat=n=2:v=0:a=1"))
     #expect(!plan.filterGraph.contains("acrossfade"))
     #expect(!plan.filterGraph.contains("[0:v]"))
@@ -124,10 +124,55 @@ import Testing
 
     #expect(plan.strategy == .audioFilterTranscode)
     #expect(plan.arguments.contains("-af"))
-    #expect(plan.arguments.contains(FFmpegExportPlan.lightAudioEnhancementFilter))
+    #expect(plan.arguments.contains(FFmpegExportPlan.audioFilter(enhanceAudio: true)))
+    #expect(
+        FFmpegExportPlan.audioFilter(enhanceAudio: true)
+            .hasSuffix(FFmpegExportPlan.lightAudioEnhancementFilter)
+    )
     #expect(plan.arguments.contains("-c:v"))
     #expect(plan.arguments.contains("copy"))
     #expect(plan.arguments.contains("aac"))
+}
+
+/// MP3 and WAV files store no timestamps, so a packet copy would drop the
+/// silence that keeps late or interrupted audio in place.
+@Test func ffmpegExportPlanRewritesAudioWhenACopyWouldLoseItsClock() {
+    func strategy(
+        _ preset: ExportPreset,
+        codec: String,
+        container: String,
+        audioStart: Double
+    ) -> FFmpegExportStrategy {
+        FFmpegExportPlan(
+            inputPath: "/input",
+            outputPath: "/output",
+            segments: [TimeRange(start: 0, end: 12)],
+            preset: preset,
+            quality: nil,
+            speed: 1,
+            sourceInfo: MediaInfo(
+                duration: 12,
+                containerNames: [container],
+                streams: [
+                    MediaStreamInfo(
+                        index: 0,
+                        kind: .audio,
+                        codecName: codec,
+                        channels: 2,
+                        startTime: audioStart
+                    ),
+                ]
+            ),
+            sourceIsUnchanged: true
+        ).strategy
+    }
+
+    #expect(strategy(.wavAudio, codec: "pcm_s16le", container: "wav", audioStart: 0) == .streamCopy)
+    #expect(strategy(.wavAudio, codec: "pcm_s16le", container: "mov", audioStart: 0) == .audioFilterTranscode)
+    #expect(strategy(.mp3Audio, codec: "mp3", container: "mp3", audioStart: 0) == .streamCopy)
+    #expect(strategy(.mp3Audio, codec: "mp3", container: "matroska", audioStart: 0) == .streamCopy)
+    #expect(strategy(.mp3Audio, codec: "mp3", container: "matroska", audioStart: 0.8) == .audioFilterTranscode)
+    #expect(strategy(.m4aAudio, codec: "aac", container: "mov", audioStart: 0.8) == .streamCopy)
 }
 
 @Test func ffmpegExportPlanAppliesLightEnhancementAfterJoiningEditedAudio() {
@@ -205,8 +250,8 @@ import Testing
     #expect(plan.filterGraph.contains("[0:v]select="))
     #expect(plan.filterGraph.components(separatedBy: "[0:v]select=").count == 2)
     #expect(!plan.filterGraph.contains("[0:v]trim="))
-    #expect(plan.filterGraph.contains("[0:a]asegment="))
-    #expect(!plan.filterGraph.contains("[0:a]atrim="))
+    #expect(plan.filterGraph.contains(",asegment="))
+    #expect(!plan.filterGraph.contains("atrim="))
 }
 
 @Test func ffmpegExportPlanBatchesConstantFrameRateRangesAboveTheSelectionLimit() {
@@ -261,6 +306,36 @@ import Testing
     #expect(plan.filterGraph.contains("gte(t\\,10.0000)*lt(t\\,11.0000)"))
 }
 
+/// With -copyts a batch sees the container's own clock. Audio is only late
+/// relative to that, so the offset itself must not turn into silence.
+@Test(arguments: [(0.0, "round(10.000000/TB)"), (5.6, "round(15.600000/TB)")])
+func ffmpegExportPlanMeasuresLateBatchAudioFromTheContainerStart(
+    containerStart: Double,
+    expectedOrigin: String
+) {
+    var info = compatibleMP4Info(averageFrameRate: 30, realFrameRate: 30)
+    info.startTime = containerStart
+    let plan = FFmpegExportPlan(
+        inputPath: "/input.mkv",
+        outputPath: "/output.mkv",
+        segments: [
+            TimeRange(start: 10, end: 11),
+            TimeRange(start: 12, end: 13),
+        ],
+        preset: .mkvVideo,
+        quality: nil,
+        speed: 1,
+        sourceInfo: info,
+        sourceIsUnchanged: false,
+        inputSeek: 10,
+        inputDuration: 3
+    )
+
+    #expect(plan.filterGraph.contains(
+        "[0:a]asetpts=PTS-\(expectedOrigin),\(FFmpegExportPlan.audioClockFilter),asegment=timestamps='1.0000|2.0000|3.0000'"
+    ))
+}
+
 @Test func ffmpegExportPlanKeepsTrimFallbackForManyVariableFrameRateRanges() {
     let plan = FFmpegExportPlan(
         inputPath: "/input.mp4",
@@ -283,6 +358,7 @@ import Testing
         outputPath: "/private/output.mp4",
         preset: .mp4Video,
         enhanceAudio: false,
+        audioStream: nil,
         expectedDuration: 24
     )
 

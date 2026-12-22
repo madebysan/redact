@@ -23,9 +23,24 @@ struct PreparedPreview: @unchecked Sendable {
 
 protocol PreviewCompositionBuilding: Sendable {
     func build(sourceURL: URL, keptRanges: [TimeRange]) async throws -> PreparedPreview
+
+    /// Whether playing the file directly would close up a dropout in its audio.
+    func audioHasDropouts(sourceURL: URL) async -> Bool
+}
+
+extension PreviewCompositionBuilding {
+    func audioHasDropouts(sourceURL: URL) async -> Bool { false }
 }
 
 struct AVPreviewCompositionBuilder: PreviewCompositionBuilding, Sendable {
+    func audioHasDropouts(sourceURL: URL) async -> Bool {
+        let asset = AVURLAsset(url: sourceURL)
+        for track in (try? await asset.loadTracks(withMediaType: .audio)) ?? [] {
+            if let ranges = try? await track.soundRanges(), ranges.count > 1 { return true }
+        }
+        return false
+    }
+
     func build(sourceURL: URL, keptRanges: [TimeRange]) async throws -> PreparedPreview {
         try Task.checkCancellation()
         let sourceAsset = AVURLAsset(url: sourceURL)
@@ -51,7 +66,9 @@ struct AVPreviewCompositionBuilder: PreviewCompositionBuilding, Sendable {
         let composition = AVMutableComposition()
         for sourceTrack in tracks {
             try Task.checkCancellation()
-            let trackTimeRange = try await sourceTrack.load(.timeRange)
+            let contentRanges = sourceTrack.mediaType == .audio
+                ? try await sourceTrack.soundRanges()
+                : [try await sourceTrack.load(.timeRange)]
             guard let compositionTrack = composition.addMutableTrack(
                 withMediaType: sourceTrack.mediaType,
                 preferredTrackID: kCMPersistentTrackID_Invalid
@@ -71,23 +88,22 @@ struct AVPreviewCompositionBuilder: PreviewCompositionBuilding, Sendable {
                     sourceDuration: sourceDuration
                 )
                 guard keptTimeRange.duration > .zero else { continue }
-                let sourceRange = CMTimeRangeGetIntersection(
-                    keptTimeRange,
-                    otherRange: trackTimeRange
-                )
-                guard sourceRange.isValid, !sourceRange.isEmpty else {
-                    editedCursor = CMTimeAdd(editedCursor, keptTimeRange.duration)
-                    continue
+                for contentRange in contentRanges {
+                    let sourceRange = CMTimeRangeGetIntersection(
+                        keptTimeRange,
+                        otherRange: contentRange
+                    )
+                    guard sourceRange.isValid, !sourceRange.isEmpty else { continue }
+                    let trackOffset = CMTimeSubtract(
+                        sourceRange.start,
+                        keptTimeRange.start
+                    )
+                    try compositionTrack.insertTimeRange(
+                        sourceRange,
+                        of: sourceTrack,
+                        at: CMTimeAdd(editedCursor, trackOffset)
+                    )
                 }
-                let trackOffset = CMTimeSubtract(
-                    sourceRange.start,
-                    keptTimeRange.start
-                )
-                try compositionTrack.insertTimeRange(
-                    sourceRange,
-                    of: sourceTrack,
-                    at: CMTimeAdd(editedCursor, trackOffset)
-                )
                 editedCursor = CMTimeAdd(editedCursor, keptTimeRange.duration)
             }
         }

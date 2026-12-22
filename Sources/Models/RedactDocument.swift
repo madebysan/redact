@@ -23,8 +23,9 @@ final class RedactDocument: NSDocument {
         let controller = MainWindowController(project: project, document: self)
         addWindowController(controller)
 
-        if let loadedProjectFile, let fileURL {
-            controller.installLoadedProject(loadedProjectFile, projectURL: fileURL)
+        // A recovered draft was never saved, so it has contents but no fileURL.
+        if let loadedProjectFile, let projectURL = fileURL ?? autosavedContentsFileURL {
+            controller.installLoadedProject(loadedProjectFile, projectURL: projectURL)
         }
     }
 

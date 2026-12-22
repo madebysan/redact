@@ -28,6 +28,25 @@ import Testing
     #expect(info.audioStream?.channels == 2)
 }
 
+@Test func mediaInfoReportsWhenAudioStartsAfterTheContainer() throws {
+    func info(containerStart: String, audioStart: String) throws -> MediaInfo {
+        try MediaInfo.decodeFFprobeJSON(Data(
+            """
+            {
+              "streams": [{"index": 0, "codec_name": "mp3", "codec_type": "audio", "start_time": "\(audioStart)"}],
+              "format": {"format_name": "matroska,webm", "duration": "12.5", "start_time": "\(containerStart)"}
+            }
+            """.utf8
+        ))
+    }
+
+    #expect(try info(containerStart: "0.000000", audioStart: "0.779000").audioStartsLate)
+    #expect(try info(containerStart: "5.600000", audioStart: "6.379000").audioStartsLate)
+    #expect(try !info(containerStart: "5.600000", audioStart: "5.600000").audioStartsLate)
+    #expect(try !info(containerStart: "0.000000", audioStart: "0.023000").audioStartsLate)
+    #expect(try info(containerStart: "5.600000", audioStart: "5.600000").startTime == 5.6)
+}
+
 @Test func mediaInfoDecodesUnnamedDataStreams() throws {
     let data = Data(
         """

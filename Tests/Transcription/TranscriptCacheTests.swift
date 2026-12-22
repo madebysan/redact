@@ -61,6 +61,26 @@ import Testing
     #expect(permissions?.intValue == 0o600)
 }
 
+/// Transcripts cached before the audio kept the media's clock can be shifted.
+@Test func transcriptCacheIgnoresTranscriptsFromTheOldAudioClock() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("redact-cache-tests-" + UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cache = TranscriptCache(rootDirectory: root)
+    let fingerprint = MediaFingerprint(fileSize: 1, modificationTime: 1, contentDigest: "late")
+    let oldKey = TranscriptCacheKey(
+        fingerprint: fingerprint,
+        model: "small",
+        engineVersion: "whisperkit-0.15.0",
+        optionsVersion: "word-timestamps-vad-v1"
+    )
+    try await cache.save(RawTranscript(segments: [], language: "en", duration: 1), for: oldKey)
+
+    let currentKey = TranscriptCacheKey.current(fingerprint: fingerprint, model: "small")
+
+    #expect(try await cache.load(for: currentKey) == nil)
+}
+
 @Test func transcriptCacheMissReturnsNil() async throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("redact-cache-tests-" + UUID().uuidString, isDirectory: true)
