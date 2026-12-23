@@ -6,7 +6,7 @@ on run arguments
         set appProcess to first process whose unix id is appPID
         tell appProcess
             set frontmost to true
-            set projectWindow to window 1
+            -- The window is renamed once the media is found, so it is always looked up again.
 
             repeat 100 times
                 if (count of windows) > 0 then
@@ -32,14 +32,14 @@ on run arguments
             keystroke mediaPath
             key code 36
             delay 0.3
-            click button "Relink" of splitter group 1 of sheet 1 of projectWindow
+            click button "Relink" of splitter group 1 of sheet 1 of window 1
 
             repeat 400 times
-                if (count of sheets of projectWindow) is 0 and not (exists button "Relink Media…" of projectWindow) then exit repeat
+                if (count of sheets of window 1) is 0 and not (exists button "Relink Media…" of window 1) then exit repeat
                 delay 0.1
             end repeat
-            if (count of sheets of projectWindow) is not 0 then error "Relink file chooser did not close"
-            if exists button "Relink Media…" of projectWindow then error "Missing-media notice remained after relink"
+            if (count of sheets of window 1) is not 0 then error "Relink file chooser did not close"
+            if exists button "Relink Media…" of window 1 then error "Missing-media notice remained after relink"
 
             click menu bar item "File" of menu bar 1
             if enabled of menu item "Export Media…" of menu 1 of menu bar item "File" of menu bar 1 is false then error "Relink did not restore editing and export"

@@ -51,17 +51,28 @@ on run arguments
             keystroke "z" using command down
             set projectWindow to front window
 
-            set playButton to first button of projectWindow whose description is "Play"
-            if playButton is missing value then error "Preview Play control is not accessible"
+            if my hasButton(projectWindow, "Play") is false then error "Preview Play control is not accessible"
             key code 49
-            repeat 30 times
-                if description of playButton is "Pause" then exit repeat
+            repeat 10 times
+                if my hasButton(projectWindow, "Pause") then exit repeat
                 delay 0.1
             end repeat
-            if description of playButton is not "Pause" then error "Preview did not start playback"
+            if my hasButton(projectWindow, "Pause") is false then error "Preview did not start playback"
             key code 49
         end tell
     end tell
 
     return "PASS: transcript, preview, delete, undo, and playback"
 end run
+
+-- The transport sits in the floating preview, and its buttons move while it plays.
+on hasButton(projectWindow, buttonName)
+    tell application "System Events"
+        repeat with candidate in (get entire contents of projectWindow)
+            try
+                if role of candidate is "AXButton" and description of candidate is buttonName then return true
+            end try
+        end repeat
+    end tell
+    return false
+end hasButton

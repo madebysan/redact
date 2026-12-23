@@ -103,7 +103,9 @@ rm -f \
     "$OUTPUT_DIR/smoke-video.edl" \
     "$OUTPUT_DIR/smoke-video.fcpxml" \
     "$OUTPUT_DIR/smoke-video.mp4.mp3" \
-    "$OUTPUT_DIR/smoke-audio.mp3"
+    "$OUTPUT_DIR/smoke-audio.mp3" \
+    "$OUTPUT_DIR/smoke-audio.edl" \
+    "$OUTPUT_DIR/smoke-audio.fcpxml"
 ffmpeg \
     -hide_banner -loglevel error -y \
     -f lavfi -i "testsrc2=size=640x360:rate=30" \
