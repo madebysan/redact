@@ -20,7 +20,20 @@ struct FFmpegExportPlan: Equatable, Sendable {
     /// Puts audio on the media's own timeline: silence stands in for a late start
     /// or a dropout. Without it, audio slides earlier and cuts miss their words.
     /// Audio that starts at zero and has no gaps passes through unchanged.
-    static let audioClockFilter = "aresample=async=1:first_pts=0"
+    ///
+    /// `aresample` holds all the silence for one gap in memory: 4 GB for an hour.
+    /// So a silent sample is offered for every second, taken only inside a gap over
+    /// a second, and stamped half a second early. Each one splits the silence, and
+    /// always leaves enough of a gap before the next sound to be filled exactly.
+    static let audioClockFilter = [
+        "asettb=1/1000000,asplit[clock][seed]",
+        "[seed]atrim=end_sample=1,apad=packet_size=1,atrim=start_sample=1,asetpts=(N+2)/TB[ticks]",
+        "[clock][ticks]ainterleave=duration=first,asettb=1/sr"
+            + ",aselect='if(eq(samples_n\\,1)*not(mod(pts\\,sample_rate))"
+            + "\\,gt(t\\,ld(0)+1)\\,st(0\\,t+samples_n/sample_rate)*0+1)'"
+            + ",asetpts='PTS-eq(NB_SAMPLES\\,1)*not(mod(PTS\\,SR))*SR/2'"
+            + ",aresample=async=1:first_pts=0",
+    ].joined(separator: ";")
     private static let audioConcatChunkSize = 50
 
     let strategy: FFmpegExportStrategy
