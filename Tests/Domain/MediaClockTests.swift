@@ -21,6 +21,18 @@ private enum ClockSource: String, CaseIterable {
     case gappedMovie
     /// Three lost packets at a time: each gap is short, but together they add up.
     case smallGapsMovie
+    /// AVFoundation does not say how long an Opus packet is, and plays the sound
+    /// after a dropout at the wrong time.
+    case gappedOpusMovie
+    case ordinaryOpusMovie
+    /// Picture and sound both start at 5.6 seconds, and the sound has a dropout.
+    case gappedOffsetMovie
+    /// Without a picture, the late sound is the start of the file.
+    case lateSoundOnly
+    /// Chapters are a text track from zero. FFmpeg counts from it only when the
+    /// sound follows within a second.
+    case lateSoundWithChapters
+    case laterSoundWithChapters
     case ordinaryVideo
     /// Late audio in a container whose own clock starts at 5.6 seconds.
     case lateOffsetVideo
@@ -32,7 +44,9 @@ private enum ClockSource: String, CaseIterable {
     var fileName: String {
         switch self {
         case .lateVideo, .ordinaryVideo: rawValue + ".mov"
-        case .gappedMovie, .smallGapsMovie: rawValue + ".mp4"
+        case .gappedMovie, .smallGapsMovie, .gappedOpusMovie, .ordinaryOpusMovie, .gappedOffsetMovie:
+            rawValue + ".mp4"
+        case .lateSoundOnly, .lateSoundWithChapters, .laterSoundWithChapters: rawValue + ".m4a"
         case .gappedVideo, .lateAndGappedVideo, .lateOffsetVideo, .manyGapsVideo: rawValue + ".mkv"
         case .gappedTransportStream: rawValue + ".ts"
         case .gappedAudio: rawValue + ".mkv"
@@ -42,21 +56,45 @@ private enum ClockSource: String, CaseIterable {
     static let shiftedAudio: [ClockSource] = [
         .lateAndGappedVideo, .gappedAudio, .lateOffsetVideo, .gappedTransportStream,
     ]
-    static let previewable: [ClockSource] = [.lateVideo, .gappedMovie, .smallGapsMovie, .ordinaryVideo]
+    static let previewable: [ClockSource] = [
+        .lateVideo, .gappedMovie, .smallGapsMovie, .gappedOpusMovie, .gappedOffsetMovie,
+        .lateSoundOnly, .lateSoundWithChapters, .laterSoundWithChapters, .ordinaryOpusMovie, .ordinaryVideo,
+    ]
 
-    static let gappedMovies: [ClockSource] = [.gappedMovie, .smallGapsMovie]
+    static let playedDirectly: [ClockSource] = [
+        .lateVideo, .lateSoundWithChapters, .ordinaryOpusMovie, .ordinaryVideo,
+    ]
 
-    var usesAAC: Bool { Self.gappedMovies.contains(self) || self == .gappedTransportStream }
-    var hasVideo: Bool { self != .gappedAudio }
+    var audioCodec: String {
+        switch self {
+        case .gappedMovie, .smallGapsMovie, .gappedOffsetMovie, .lateSoundOnly, .lateSoundWithChapters,
+             .laterSoundWithChapters, .gappedTransportStream: "aac"
+        case .gappedOpusMovie, .ordinaryOpusMovie: "libopus"
+        default: "pcm_s16le"
+        }
+    }
+    var hasChapters: Bool { self == .lateSoundWithChapters || self == .laterSoundWithChapters }
+    var hasVideo: Bool { self != .gappedAudio && self != .lateSoundOnly && !hasChapters }
+    var containerStart: Double { self == .lateOffsetVideo || self == .gappedOffsetMovie ? 5.6 : 0 }
+    /// Where the source's zero falls on the transcript's clock.
+    var clockShift: Double {
+        switch self {
+        case .lateSoundOnly: 0.8
+        case .laterSoundWithChapters: 1.6
+        default: 0
+        }
+    }
 
     var keptAudioExpression: String {
         switch self {
-        case .lateVideo, .lateOffsetVideo: "gte(t,0.8)"
-        case .gappedVideo, .gappedAudio, .gappedMovie, .gappedTransportStream: "not(between(t,5,7))"
+        case .lateVideo, .lateOffsetVideo, .lateSoundOnly, .lateSoundWithChapters: "gte(t,0.8)"
+        case .laterSoundWithChapters: "gte(t,1.6)"
+        case .gappedVideo, .gappedAudio, .gappedMovie, .gappedOpusMovie, .gappedOffsetMovie,
+             .gappedTransportStream: "not(between(t,5,7))"
         case .lateAndGappedVideo: "gte(t,0.8)*not(between(t,5,7))"
         case .manyGapsVideo: "gte(t,11.9)+not(between(mod(t,7/30),1/30,6/30))"
         case .smallGapsMovie: "gte(t,12)+gt(mod(n,20),2)"
-        case .ordinaryVideo: "1"
+        case .ordinaryVideo, .ordinaryOpusMovie: "1"
         }
     }
 }
@@ -71,10 +109,12 @@ private struct MediaClockTests {
             let tones = try fixture.toneStarts(in: audioURL)
 
             #expect(tones.count == 2)
-            // AAC in a transport stream carries its 21 ms encoder delay.
-            let tolerance = source == .gappedTransportStream ? 0.03 : 0.01
-            #expect(abs((tones.first ?? 0) - MarkerTone.cut.start) < tolerance)
-            #expect(abs((tones.last ?? 0) - MarkerTone.kept.start) < tolerance)
+            // AAC that starts the file late carries its 21 ms encoder delay.
+            let tolerance = [
+                .gappedTransportStream, .gappedOffsetMovie, .lateSoundOnly, .laterSoundWithChapters,
+            ].contains(source) ? 0.03 : 0.01
+            #expect(abs((tones.first ?? 0) - (MarkerTone.cut.start - source.clockShift)) < tolerance)
+            #expect(abs((tones.last ?? 0) - (MarkerTone.kept.start - source.clockShift)) < tolerance)
         }
     }
 
@@ -184,20 +224,23 @@ private struct MediaClockTests {
     @Test(arguments: ClockSource.previewable)
     func editedPreviewKeepsTheSourceClock(source: ClockSource) async throws {
         try await withClockFixture(source) { fixture in
+            let builder = AVPreviewCompositionBuilder()
+            #expect(await builder.prepareAudio(sourceURL: fixture.sourceURL) == (source == .gappedOpusMovie))
+            let keptStart = MarkerTone.kept.start - source.clockShift
             // The first range starts before the dropout, the second inside it.
             for start in [4.0, 6.0] {
                 let segments = [
-                    TimeRange(start: start, end: MarkerTone.cut.start - 0.1),
-                    TimeRange(start: MarkerTone.cut.end + 0.1, end: 17),
+                    TimeRange(start: start, end: MarkerTone.cut.start - source.clockShift - 0.1),
+                    TimeRange(start: MarkerTone.cut.end - source.clockShift + 0.1, end: 17),
                 ]
-                let preview = try await AVPreviewCompositionBuilder().build(
+                let preview = try await builder.build(
                     sourceURL: fixture.sourceURL,
                     keptRanges: segments
                 )
                 let tones = try await fixture.toneStarts(in: preview.asset)
 
                 #expect(tones.count == 1)
-                #expect(abs((tones.first ?? 0) - editedTime(MarkerTone.kept.start, in: segments)) < 0.05)
+                #expect(abs((tones.first ?? 0) - editedTime(keptStart, in: segments)) < 0.05)
             }
         }
     }
@@ -217,20 +260,40 @@ private struct MediaClockTests {
                 edits: EditDecisionList(),
                 policy: .mediaV1
             )
-            await withCheckedContinuation { continuation in
-                controller.onPreviewInstalled = { _ in
-                    controller.onPreviewInstalled = nil
-                    continuation.resume()
-                }
-                controller.loadMedia(url: fixture.sourceURL, words: [], renderPlan: plan)
+            // The file itself plays while a decoded copy of its audio is prepared.
+            let expectedInstalls = source == .gappedOpusMovie ? 2 : 1
+            var installs = 0
+            controller.onPreviewInstalled = { _ in installs += 1 }
+            controller.loadMedia(url: fixture.sourceURL, words: [], renderPlan: plan)
+            for _ in 0..<1_000 where installs < expectedInstalls {
+                try await Task.sleep(nanoseconds: 10_000_000)
             }
+            #expect(installs == expectedInstalls)
             let asset = try #require(controller.player.currentItem?.asset)
             let tones = try await fixture.toneStarts(in: asset)
 
             #expect(tones.count == 2)
-            #expect(abs((tones.first ?? 0) - MarkerTone.cut.start) < 0.05)
-            #expect(abs((tones.last ?? 0) - MarkerTone.kept.start) < 0.05)
-            #expect((asset is AVURLAsset) == !ClockSource.gappedMovies.contains(source), "Ordinary files play directly")
+            #expect(abs((tones.first ?? 0) - (MarkerTone.cut.start - source.clockShift)) < 0.05)
+            #expect(abs((tones.last ?? 0) - (MarkerTone.kept.start - source.clockShift)) < 0.05)
+            #expect((asset is AVURLAsset) == ClockSource.playedDirectly.contains(source), "Ordinary files play directly")
+        }
+    }
+
+    @Test func decodedPreviewAudioIsRemovedWhenNoLongerNeeded() async throws {
+        try await withClockFixture(.gappedOpusMovie) { fixture in
+            let decodedAudio = DecodedPreviewAudio()
+            #expect(await decodedAudio.prepare(from: fixture.sourceURL))
+            let first = try #require(await decodedAudio.url(for: fixture.sourceURL))
+            #expect(FileManager.default.fileExists(atPath: first.path))
+            #expect(await decodedAudio.url(for: fixture.directory) == nil)
+
+            #expect(await decodedAudio.prepare(from: fixture.sourceURL))
+            let second = try #require(await decodedAudio.url(for: fixture.sourceURL))
+            #expect(!FileManager.default.fileExists(atPath: first.path))
+
+            await decodedAudio.discard()
+            #expect(!FileManager.default.fileExists(atPath: second.path))
+            #expect(await decodedAudio.url(for: fixture.sourceURL) == nil)
         }
     }
 
@@ -257,15 +320,31 @@ private struct MediaClockTests {
     @Test(arguments: ClockSource.previewable)
     func waveformKeepsTheSourceClock(source: ClockSource) async throws {
         try await withClockFixture(source) { fixture in
-            let samples = try await WaveformView.analyzeAudio(
-                at: fixture.sourceURL,
-                duration: MarkerTone.sourceDuration
-            )
-            let secondsPerSample = MarkerTone.sourceDuration / Double(samples.count)
+            let duration = MarkerTone.sourceDuration - source.clockShift
+            let samples = try await WaveformView.analyzeAudio(at: fixture.sourceURL, duration: duration)
+            let secondsPerSample = duration / Double(samples.count)
             let loud = samples.indices.filter { samples[$0] < 0.4 }.map { Double($0) * secondsPerSample }
 
-            #expect(abs((loud.first ?? 0) - MarkerTone.cut.start) < 0.05)
-            #expect(abs((loud.last ?? 0) - MarkerTone.kept.end) < 0.05)
+            #expect(abs((loud.first ?? 0) - (MarkerTone.cut.start - source.clockShift)) < 0.05)
+            #expect(abs((loud.last ?? 0) - (MarkerTone.kept.end - source.clockShift)) < 0.05)
+        }
+    }
+
+    /// FFmpeg holds the silence for a gap in memory, so it must arrive in pieces.
+    @Test func longDropoutIsFilledWithoutHoldingItInMemory() async throws {
+        try await withClockFixture(.ordinaryVideo) { fixture in
+            let gappedURL = fixture.directory.appendingPathComponent("long-dropout.mkv")
+            try runClockFFmpeg(fixture.ffmpegPath, [
+                "-i", fixture.sourceURL.path, "-vn", "-af", "asetpts='PTS+if(gte(T,5),900/TB)'",
+                "-c:a", "pcm_s16le", gappedURL.path,
+            ])
+            // The plain fill puts the same samples in the same places.
+            for url in [gappedURL, fixture.sourceURL] {
+                let plain = try fixture.fill(url, filter: "aresample=async=1:first_pts=0")
+                let filled = try fixture.fill(url, filter: FFmpegExportPlan.audioClockFilter)
+                #expect(filled.md5 == plain.md5)
+                #expect(filled.peakMegabytes < 150)
+            }
         }
     }
 }
@@ -307,6 +386,26 @@ private struct ClockFixture {
             totalDuration: segments.reduce(0) { $0 + $1.duration }
         )
         return outputURL
+    }
+
+    func fill(_ url: URL, filter: String) throws -> (md5: String, peakMegabytes: Int) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/time")
+        process.arguments = [
+            "-l", ffmpegPath, "-nostdin", "-v", "error", "-i", url.path, "-vn", "-af", filter,
+            "-c:a", "pcm_s16le", "-f", "md5", "-",
+        ]
+        let output = Pipe()
+        let usage = Pipe()
+        process.standardOutput = output
+        process.standardError = usage
+        try process.run()
+        let md5 = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let report = String(decoding: usage.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        let peak = report.split(separator: "\n").first { $0.contains("maximum resident set size") }
+        let bytes = peak?.split(separator: " ").first.flatMap { Int($0) }
+        return (md5, try #require(bytes) / 1_000_000)
     }
 
     /// Start times of the marker tones in what AVFoundation would play.
@@ -402,14 +501,20 @@ private func withClockFixture(
                 + "drawbox=color=white:t=fill:enable='gte(t,\(MarkerTone.kept.start))'",
         ]
     }
+    arguments += ["-f", "lavfi", "-i", audio]
+    if source.hasChapters {
+        let chaptersURL = directory.appendingPathComponent("chapters.txt")
+        try ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=18\ntitle=A\n"
+            .write(to: chaptersURL, atomically: true, encoding: .utf8)
+        arguments += ["-i", chaptersURL.path, "-map", "0:a", "-map_chapters", "1"]
+    }
     arguments += [
-        "-f", "lavfi", "-i", audio,
         "-af", "aselect='\(source.keptAudioExpression)'",
         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
         // FFmpeg can only start a transport stream at the next keyframe.
         "-g", source == .gappedTransportStream ? "1" : "250",
-        "-c:a", source.usesAAC ? "aac" : "pcm_s16le", "-ac", "2",
-        "-output_ts_offset", source == .lateOffsetVideo ? "5.6" : "0",
+        "-c:a", source.audioCodec, "-ac", "2",
+        "-output_ts_offset", String(source.containerStart),
         sourceURL.path,
     ]
     try runClockFFmpeg(ffmpeg, arguments)

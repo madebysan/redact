@@ -125,6 +125,29 @@ final class FFmpegService: MediaProcessing, @unchecked Sendable {
         }
     }
 
+    /// Decodes the audio the transcript heard, on the same clock, without loss.
+    func decodeAudio(
+        from inputPath: String,
+        outputPath: String,
+        operation: ProcessOperation
+    ) async throws {
+        guard let ffmpeg = PathUtilities.findFFmpeg() else {
+            throw FFmpegError.ffmpegNotFound
+        }
+        try await executeFFmpeg(
+            ffmpegPath: ffmpeg,
+            arguments: [
+                "-nostdin", "-i", inputPath, "-vn",
+                "-af", FFmpegExportPlan.audioClockFilter,
+                "-c:a", "alac", "-sample_fmt", "s16p",
+                "-y", outputPath,
+            ],
+            operation: operation,
+            onProgress: nil,
+            totalDuration: 0
+        )
+    }
+
     func getMediaInfo(
         filePath: String,
         operation: ProcessOperation = ProcessOperation()

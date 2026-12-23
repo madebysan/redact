@@ -22,6 +22,8 @@ final class PlaybackController {
     private let debounceNanoseconds: UInt64
     private var timeObserverToken: Any?
     private var previewBuildTask: Task<Void, Never>?
+    private var audioPreparationTask: Task<Void, Never>?
+    private var latestRenderPlan: RenderPlan?
     private var previewGeneration = UUID()
     private var sourceURL: URL?
     private var allWords: [Word] = []
@@ -41,6 +43,7 @@ final class PlaybackController {
 
     deinit {
         previewBuildTask?.cancel()
+        audioPreparationTask?.cancel()
         if let timeObserverToken {
             player.removeTimeObserver(timeObserverToken)
         }
@@ -52,6 +55,7 @@ final class PlaybackController {
         sourceURL = url
         allWords = words
         schedulePreview(renderPlan: renderPlan, debounce: false)
+        prepareAudio(for: url)
     }
 
     func updateEditState(words: [Word], renderPlan: RenderPlan) {
@@ -62,6 +66,9 @@ final class PlaybackController {
     func close() {
         previewBuildTask?.cancel()
         previewBuildTask = nil
+        audioPreparationTask?.cancel()
+        audioPreparationTask = nil
+        latestRenderPlan = nil
         previewGeneration = UUID()
         sourceURL = nil
         allWords = []
@@ -70,6 +77,7 @@ final class PlaybackController {
         playWhenPreviewInstalls = false
         player.pause()
         player.replaceCurrentItem(with: nil)
+        Task { [compositionBuilder] in await compositionBuilder.discardPreparedAudio() }
         onPositionUpdate = nil
         onHighlightWord = nil
         onPlayingChanged = nil
@@ -136,10 +144,23 @@ final class PlaybackController {
 
     // MARK: - Composition rebuild
 
+    /// Decoding can take a while, so the file plays as it is until the copy is ready.
+    private func prepareAudio(for url: URL) {
+        audioPreparationTask?.cancel()
+        audioPreparationTask = Task { [weak self, compositionBuilder] in
+            guard await compositionBuilder.prepareAudio(sourceURL: url),
+                  !Task.isCancelled,
+                  let self,
+                  let latestRenderPlan else { return }
+            schedulePreview(renderPlan: latestRenderPlan, debounce: false)
+        }
+    }
+
     private func schedulePreview(renderPlan: RenderPlan, debounce: Bool) {
         previewBuildTask?.cancel()
         let generation = UUID()
         previewGeneration = generation
+        latestRenderPlan = renderPlan
         guard let sourceURL else { return }
 
         if player.rate != 0 || player.timeControlStatus == .playing {
@@ -168,7 +189,7 @@ final class PlaybackController {
                 }
 
                 if renderPlan.deletedRanges.isEmpty,
-                   await !builder.audioHasDropouts(sourceURL: sourceURL) {
+                   await !builder.needsComposition(sourceURL: sourceURL) {
                     self?.installPreview(
                         item: AVPlayerItem(url: sourceURL),
                         renderPlan: renderPlan,

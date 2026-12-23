@@ -163,23 +163,27 @@ class WaveformView: NSView {
             fromAudioAt: url,
             count: analysisSampleCount
         )
+        let asset = AVURLAsset(url: url)
         guard duration > 0,
-              let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first,
+              let track = try await asset.loadTracks(withMediaType: .audio).first,
               case let soundRanges = try await track.soundRanges(),
-              soundRanges.count > 1 else {
+              case let mediaStart = try await asset.mediaStart().seconds,
+              soundRanges.count > 1 || mediaStart > 0 else {
             return samples
         }
 
-        // The analyser closes up dropouts, so put each part back where it belongs.
+        // The analyser closes up dropouts and counts from the asset's zero, so put
+        // each part back where it belongs.
         let count = Double(samples.count)
         let samplesPerSecond = try await count / track.load(.timeRange).duration.seconds
         var placed = [Float](repeating: 1, count: samples.count)
         var soundBefore = 0.0
         for range in soundRanges {
-            let first = max(0, Int((range.start.seconds / duration * count).rounded(.up)))
-            let end = min(samples.count, Int((range.end.seconds / duration * count).rounded(.up)))
+            let start = range.start.seconds - mediaStart
+            let first = max(0, Int((start / duration * count).rounded(.up)))
+            let end = min(samples.count, Int(((range.end.seconds - mediaStart) / duration * count).rounded(.up)))
             for index in first..<max(first, end) {
-                let time = soundBefore + Double(index) / count * duration - range.start.seconds
+                let time = soundBefore + Double(index) / count * duration - start
                 placed[index] = samples[min(samples.count - 1, Int(time * samplesPerSecond))]
             }
             soundBefore += range.duration.seconds

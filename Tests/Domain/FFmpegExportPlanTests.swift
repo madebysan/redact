@@ -251,7 +251,7 @@ import Testing
     #expect(plan.filterGraph.components(separatedBy: "[0:v]select=").count == 2)
     #expect(!plan.filterGraph.contains("[0:v]trim="))
     #expect(plan.filterGraph.contains(",asegment="))
-    #expect(!plan.filterGraph.contains("atrim="))
+    #expect(!plan.filterGraph.replacingOccurrences(of: FFmpegExportPlan.audioClockFilter, with: "").contains("atrim="))
 }
 
 @Test func ffmpegExportPlanBatchesConstantFrameRateRangesAboveTheSelectionLimit() {

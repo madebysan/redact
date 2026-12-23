@@ -24,33 +24,69 @@ struct PreparedPreview: @unchecked Sendable {
 protocol PreviewCompositionBuilding: Sendable {
     func build(sourceURL: URL, keptRanges: [TimeRange]) async throws -> PreparedPreview
 
-    /// Whether playing the file directly would close up a dropout in its audio.
-    func audioHasDropouts(sourceURL: URL) async -> Bool
+    /// Whether playing the file directly would leave the transcript's clock.
+    func needsComposition(sourceURL: URL) async -> Bool
+
+    /// Decodes audio that `build` could not place otherwise. Returns whether a
+    /// preview built before this should be built again.
+    func prepareAudio(sourceURL: URL) async -> Bool
+    func discardPreparedAudio() async
 }
 
 extension PreviewCompositionBuilding {
-    func audioHasDropouts(sourceURL: URL) async -> Bool { false }
+    func needsComposition(sourceURL: URL) async -> Bool { false }
+    func prepareAudio(sourceURL: URL) async -> Bool { false }
+    func discardPreparedAudio() async {}
 }
 
 struct AVPreviewCompositionBuilder: PreviewCompositionBuilding, Sendable {
-    func audioHasDropouts(sourceURL: URL) async -> Bool {
+    private let decodedAudio = DecodedPreviewAudio()
+
+    func needsComposition(sourceURL: URL) async -> Bool {
         let asset = AVURLAsset(url: sourceURL)
+        if let start = try? await asset.mediaStart(), start > .zero { return true }
         for track in (try? await asset.loadTracks(withMediaType: .audio)) ?? [] {
+            // Opus plays directly until `prepareAudio` has found dropouts and decoded it.
+            if await track.isOpus {
+                if await decodedAudio.url(for: sourceURL) != nil { return true }
+                continue
+            }
             if let ranges = try? await track.soundRanges(), ranges.count > 1 { return true }
         }
         return false
     }
 
+    /// AVFoundation can play the sound after a dropout in Opus seconds early,
+    /// wherever the pieces are cut.
+    func prepareAudio(sourceURL: URL) async -> Bool {
+        let asset = AVURLAsset(url: sourceURL)
+        guard let tracks = try? await asset.loadTracks(withMediaType: .audio),
+              tracks.count == 1,
+              await tracks[0].isOpus,
+              let ranges = try? await tracks[0].soundRanges(),
+              ranges.count > 1 else {
+            return false
+        }
+        return await decodedAudio.prepare(from: sourceURL)
+    }
+
+    func discardPreparedAudio() async {
+        await decodedAudio.discard()
+    }
+
     func build(sourceURL: URL, keptRanges: [TimeRange]) async throws -> PreparedPreview {
         try Task.checkCancellation()
         let sourceAsset = AVURLAsset(url: sourceURL)
+        let decodedAsset = await decodedAudio.url(for: sourceURL).map { AVURLAsset(url: $0) }
+        let mediaStart: CMTime
         let sourceDuration: CMTime
         let tracks: [AVAssetTrack]
 
         do {
-            sourceDuration = try await sourceAsset.load(.duration)
+            mediaStart = try await sourceAsset.mediaStart()
+            sourceDuration = try await sourceAsset.load(.duration) - mediaStart
             let videoTracks = try await sourceAsset.loadTracks(withMediaType: .video)
-            let audioTracks = try await sourceAsset.loadTracks(withMediaType: .audio)
+            let audioTracks = try await (decodedAsset ?? sourceAsset).loadTracks(withMediaType: .audio)
             tracks = videoTracks + audioTracks
         } catch {
             throw PreviewCompositionError.noMediaTracks
@@ -66,7 +102,10 @@ struct AVPreviewCompositionBuilder: PreviewCompositionBuilding, Sendable {
         let composition = AVMutableComposition()
         for sourceTrack in tracks {
             try Task.checkCancellation()
-            let contentRanges = sourceTrack.mediaType == .audio
+            let isDecodedAudio = decodedAsset != nil && sourceTrack.mediaType == .audio
+            let trackStart = isDecodedAudio ? .zero : mediaStart
+            let isOpus = await sourceTrack.isOpus
+            let contentRanges = sourceTrack.mediaType == .audio && !isOpus
                 ? try await sourceTrack.soundRanges()
                 : [try await sourceTrack.load(.timeRange)]
             guard let compositionTrack = composition.addMutableTrack(
@@ -88,15 +127,19 @@ struct AVPreviewCompositionBuilder: PreviewCompositionBuilding, Sendable {
                     sourceDuration: sourceDuration
                 )
                 guard keptTimeRange.duration > .zero else { continue }
+                let trackRange = CMTimeRange(
+                    start: keptTimeRange.start + trackStart,
+                    duration: keptTimeRange.duration
+                )
                 for contentRange in contentRanges {
                     let sourceRange = CMTimeRangeGetIntersection(
-                        keptTimeRange,
+                        trackRange,
                         otherRange: contentRange
                     )
                     guard sourceRange.isValid, !sourceRange.isEmpty else { continue }
                     let trackOffset = CMTimeSubtract(
                         sourceRange.start,
-                        keptTimeRange.start
+                        trackRange.start
                     )
                     try compositionTrack.insertTimeRange(
                         sourceRange,
